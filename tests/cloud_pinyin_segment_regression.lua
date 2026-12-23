@@ -137,6 +137,107 @@ assert_equal(
     nil,
     "suffix response must be rejected after backing out of prefix selection")
 
+-- Double pinyin: the active segment code is transformed to full pinyin via
+-- the schema's preedit_format, which Rime exposes in the current preedit.
+local double_context = make_context("nihc", 0, #"nihc", "request-dp-1")
+double_context.get_preedit = function()
+    return {
+        text = "ni hao",
+        caret_pos = 6,
+        sel_start = 0,
+        sel_end = 6,
+    }
+end
+local raw_double_target = assert(helpers.current_request_target(double_context, config))
+assert_equal(raw_double_target.query_input, "nihc", "raw double pinyin fallback before derivation")
+local double_target = assert(helpers.current_request_target(double_context, config, false, true))
+assert_equal(double_target.context_input, "nihc", "double pinyin full context")
+assert_equal(double_target.segment_input, "nihc", "double pinyin raw segment")
+assert_equal(double_target.query_input, "nihao", "double pinyin preedit full pinyin query")
+assert_equal(double_target.query_code, "ni hao", "double pinyin spaced learn code")
+
+local cached_double_target = assert(helpers.current_request_target(double_context, config))
+assert_equal(cached_double_target.query_input, "nihao", "derived query is cached for validation")
+
+local double_response = {
+    id = "request-dp-1",
+    input = "nihc",
+    query = "nihao",
+}
+assert(
+    helpers.response_matches_target(double_context, double_response, config),
+    "double pinyin response with full pinyin query should be accepted")
+assert_equal(
+    helpers.response_matches_target(double_context, {
+        id = "request-dp-1",
+        input = "nihc",
+        query = "nihc",
+    }, config),
+    nil,
+    "response carrying raw double pinyin query must be rejected")
+
+-- The highlighted preedit slice uses byte offsets and can follow already
+-- confirmed segments rendered as UTF-8 Chinese text.
+local suffix_double_context = make_context("nihcxm", 4, 6, "request-dp-2")
+suffix_double_context.get_preedit = function()
+    return {
+        text = "你好xian",
+        caret_pos = 10,
+        sel_start = 6,
+        sel_end = 10,
+    }
+end
+local suffix_double_target = assert(
+    helpers.current_request_target(suffix_double_context, config, false, true))
+assert_equal(suffix_double_target.segment_input, "xm", "double pinyin suffix segment")
+assert_equal(suffix_double_target.query_input, "xian", "preedit slice uses byte offsets")
+assert_equal(suffix_double_target.query_code, "xian", "single syllable learn code")
+
+-- Full pinyin behaves as before: preedit normalization yields the same query
+-- as the raw input.
+local full_preedit_context = make_context("ni'hao", 0, #"ni'hao", "request-full-2")
+full_preedit_context.get_preedit = function()
+    return {
+        text = "ni hao",
+        caret_pos = 6,
+        sel_start = 0,
+        sel_end = 6,
+    }
+end
+local full_preedit_target = assert(
+    helpers.current_request_target(full_preedit_context, config, false, true))
+assert_equal(full_preedit_target.query_input, "nihao", "full pinyin preedit query")
+assert_equal(full_preedit_target.query_code, "ni hao", "full pinyin spaced code")
+
+-- Missing or malformed preedit data must fall back to the raw codes without
+-- poisoning the cache.
+local no_preedit_context = make_context("zzzz", 0, 4, "request-dp-3")
+local no_preedit_target = assert(
+    helpers.current_request_target(no_preedit_context, config, false, true))
+assert_equal(no_preedit_target.query_input, "zzzz", "missing preedit falls back to raw input")
+
+local broken_preedit_context = make_context("qqqq", 0, 4, "request-dp-4")
+broken_preedit_context.get_preedit = function()
+    return { text = "xx", caret_pos = 2, sel_start = 0, sel_end = 99 }
+end
+local broken_preedit_target = assert(
+    helpers.current_request_target(broken_preedit_context, config, false, true))
+assert_equal(broken_preedit_target.query_input, "qqqq", "invalid preedit range falls back to raw input")
+
+-- A reentrant derivation (preedit preparation asking the menu which invokes
+-- the cloud filter) must not recurse into get_preedit again.
+local guard_context = make_context("hhhh", 0, 4, "request-dp-5")
+local preedit_calls = 0
+guard_context.get_preedit = function(self)
+    preedit_calls = preedit_calls + 1
+    local inner = helpers.current_request_target(self, config, false, true)
+    assert_equal(inner.query_input, "hhhh", "reentrant derivation falls back to raw input")
+    return { text = "hang", caret_pos = 4, sel_start = 0, sel_end = 4 }
+end
+local guard_target = assert(helpers.current_request_target(guard_context, config, false, true))
+assert_equal(guard_target.query_input, "hang", "outer derivation completes after reentrancy guard")
+assert_equal(preedit_calls, 1, "preedit queried once")
+
 local function make_candidate(candidate_type, text)
     local candidate = {
         type = candidate_type,

@@ -1,0 +1,21 @@
+name: Lua regression
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lua:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Test Lua processor, candidates, and session cleanup
+        run: |
+          temporary=$(mktemp -d)
+          lua5.4 tests/helper_startup_regression.lua lua/cloud_pinyin_async.lua "$temporary"
+          lua5.4 tests/cloud_pinyin_segment_regression.lua lua/cloud_pinyin_async.lua
+          lua5.4 tests/userdb_release.lua
